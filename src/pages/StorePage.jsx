@@ -6,7 +6,7 @@ import { db } from '../firebase';
 import NumberGrid from '../components/NumberGrid';
 import CountdownTimer from '../components/CountdownTimer';
 import CheckoutModal from '../components/CheckoutModal';
-import { Search, Filter, ShoppingCart, X, Download, Smartphone, Lock, Clock, Tag, Users } from 'lucide-react';
+import { Search, Filter, ShoppingCart, X, Download, Smartphone, Lock, Clock, Tag, Users, Share2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 /* Detecta si es iOS */
@@ -111,10 +111,41 @@ export default function StorePage() {
     (async () => {
       try {
         const snap = await getDoc(doc(db, 'stores', storeId));
-        if (snap.exists()) setStore({ id: snap.id, ...snap.data() });
+        if (snap.exists()) {
+          const data = { id: snap.id, ...snap.data() };
+          setStore(data);
+          if (data.nombre) {
+            document.title = `${data.nombre} – Rifa Online`;
+            const setMeta = (prop, content) => {
+              if (!content) return;
+              let el = document.querySelector(`meta[property="${prop}"]`);
+              if (!el) {
+                el = document.createElement('meta');
+                el.setAttribute('property', prop);
+                document.head.appendChild(el);
+              }
+              el.setAttribute('content', content);
+            };
+            setMeta('og:title', `${data.nombre} – Rifa Online`);
+            if (data.logo_url) setMeta('og:image', data.logo_url);
+            setMeta('og:description', `🎟️ Participa en la rifa ${data.nombre}. ¡Elige tus números y aparta en línea!`);
+          }
+        }
       } finally { setLoadingStore(false); }
     })();
   }, [storeId]);
+
+  const compartirTienda = () => {
+    const url = window.location.href;
+    const titulo = store?.nombre ? `🎉 Rifa "${store.nombre}"` : '🎉 Rifa Online';
+    const texto = `🎟️ ¡Participa en ${titulo}! Compra tus números en línea aquí: ${url}`;
+
+    if (navigator.share) {
+      navigator.share({ title: titulo, text: texto, url }).catch(() => {});
+    } else {
+      window.open(`https://wa.me/?text=${encodeURIComponent(texto)}`, '_blank');
+    }
+  };
 
   useEffect(() => {
     const q = query(collection(db, 'tickets'), where('storeId', '==', storeId));
@@ -227,8 +258,13 @@ export default function StorePage() {
             </div>
           </div>
 
-          {/* Badges + install */}
+          {/* Badges + install + share */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+            <button onClick={compartirTienda}
+              title="Compartir rifa en WhatsApp o redes"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 13px', borderRadius: 10, background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#047857', fontSize: 12, fontWeight: 700, cursor: 'pointer', transition: 'all 0.15s' }}>
+              <Share2 size={13} color="#059669" /> Compartir
+            </button>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, padding: '5px 10px', borderRadius: 20, background: '#d1fae5', border: '1px solid #6ee7b7', fontSize: 11, fontWeight: 700, color: '#065f46' }}>
               <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#10b981', animation: 'pulse 1.5s infinite' }} />
               EN VIVO

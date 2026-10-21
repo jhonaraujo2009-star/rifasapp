@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef } from 'react';
 import {
   collection, query, where, getDocs, doc,
   addDoc, updateDoc, writeBatch, serverTimestamp, deleteDoc
@@ -8,9 +8,11 @@ import { db } from '../../firebase';
 import {
   Store, Phone, DollarSign, Calendar, Palette, Image,
   Save, ExternalLink, ToggleLeft, ToggleRight, Link,
-  Trash2, RefreshCw, AlertTriangle, Timer, Lock, Tag, Hash
+  Trash2, RefreshCw, AlertTriangle, Timer, Lock, Tag, Hash,
+  Upload, XCircle, Share2, CheckCircle2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { uploadToCloudinary } from '../../lib/cloudinary';
 
 const S = {
   card: { borderRadius: 18, border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.03)', padding: '22px 24px', marginBottom: 16 },
@@ -38,6 +40,8 @@ export default function AdminSettings() {
   const [resetting, setResetting] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [resetNombre, setResetNombre] = useState('');
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const fileInputRef = useRef(null);
 
   const fetchStore = async () => {
     if (!currentUser) return;
@@ -78,6 +82,33 @@ export default function AdminSettings() {
 
   const focus = (e) => { e.target.style.borderColor = form.color_principal || '#7c3aed'; };
   const blur = (e) => { e.target.style.borderColor = 'rgba(255,255,255,0.1)'; };
+
+  /* ── Subir foto a Cloudinary ──────────────────── */
+  const handleFileChange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingLogo(true);
+    const toastId = toast.loading('Subiendo imagen a Cloudinary...');
+    try {
+      const res = await uploadToCloudinary(file, 'rifas');
+      setForm(prev => ({ ...prev, logo_url: res.secure_url }));
+      toast.success('¡Imagen subida exitosamente!', { id: toastId });
+    } catch (err) {
+      console.error(err);
+      toast.error(err.message || 'Error al subir imagen', { id: toastId });
+    } finally {
+      setUploadingLogo(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  /* ── Compartir enlace en WhatsApp ─────────────── */
+  const compartirWhatsApp = () => {
+    if (!store) return;
+    const url = `${window.location.origin}/tienda/${store.id}`;
+    const texto = encodeURIComponent(`🎉 ¡Participa en la rifa "${store.nombre}"! 🎟️\nConsulta los números disponibles y aparta el tuyo aquí:\n${url}`);
+    window.open(`https://wa.me/?text=${texto}`, '_blank');
+  };
 
   /* ── Inicializar 1000 tickets en batches de 400 ─── */
   async function initTickets1000(storeId) {
@@ -179,33 +210,97 @@ export default function AdminSettings() {
           <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.35)', marginTop: 4 }}>{store ? 'Edita la configuración de tu rifa' : 'Crea tu primera tienda'}</p>
         </div>
         {store && (
-          <a href={`/tienda/${store.id}`} target="_blank" rel="noopener noreferrer"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', borderRadius: 12, background: 'rgba(124,58,237,0.15)', border: '1px solid rgba(124,58,237,0.3)', color: '#c4b5fd', textDecoration: 'none', fontSize: 13, fontWeight: 600 }}>
-            <ExternalLink size={14} /> Ver tienda pública
-          </a>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" onClick={compartirWhatsApp}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', borderRadius: 12, background: 'rgba(16,185,129,0.15)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', fontSize: 13, fontWeight: 700, cursor: 'pointer', transition: 'all 0.15s' }}>
+              <Share2 size={14} /> Compartir en WhatsApp
+            </button>
+            <a href={`/tienda/${store.id}`} target="_blank" rel="noopener noreferrer"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', borderRadius: 12, background: 'rgba(124,58,237,0.15)', border: '1px solid rgba(124,58,237,0.3)', color: '#c4b5fd', textDecoration: 'none', fontSize: 13, fontWeight: 600 }}>
+              <ExternalLink size={14} /> Ver tienda pública
+            </a>
+          </div>
         )}
       </div>
 
       <form onSubmit={submit}>
 
-        {/* Logo */}
+        {/* Logo / Foto portada */}
         <div style={S.card}>
-          <div style={S.sectionTitle}><Image size={16} color="#a78bfa" /> Logo de la tienda</div>
-          <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
-            <div style={{ width: 72, height: 72, borderRadius: 16, border: '2px solid rgba(255,255,255,0.1)', background: 'rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0 }}>
+          <div style={S.sectionTitle}><Image size={16} color="#a78bfa" /> Foto o Logo de la rifa</div>
+          
+          <input
+            type="file"
+            ref={fileInputRef}
+            onChange={handleFileChange}
+            accept="image/*"
+            style={{ display: 'none' }}
+          />
+
+          <div style={{ display: 'flex', gap: 18, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+            {/* Preview */}
+            <div style={{ width: 88, height: 88, borderRadius: 18, border: '2px solid rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.05)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0, position: 'relative' }}>
               {form.logo_url
                 ? <img src={form.logo_url} alt="Logo" style={{ width: '100%', height: '100%', objectFit: 'cover' }} onError={e => e.target.style.display = 'none'} />
-                : <span style={{ fontSize: 28 }}>🎰</span>}
+                : <span style={{ fontSize: 34 }}>🎰</span>}
+              {uploadingLogo && (
+                <div style={{ position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.65)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <div style={{ width: 24, height: 24, borderRadius: '50%', border: '2px solid rgba(255,255,255,0.3)', borderTopColor: '#a78bfa', animation: 'spin 0.8s linear infinite' }} />
+                </div>
+              )}
             </div>
-            <div style={{ flex: 1 }}>
-              <label style={S.label}>URL del logo</label>
-              <div style={S.iconWrap}>
-                <Link size={14} style={S.icon} />
-                <input name="logo_url" type="url" value={form.logo_url} onChange={handle}
-                  placeholder="https://i.imgur.com/tu-logo.png"
-                  style={S.input} onFocus={focus} onBlur={blur} />
+
+            {/* Controles de subida */}
+            <div style={{ flex: 1, minWidth: 240 }}>
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginBottom: 10 }}>
+                <button
+                  type="button"
+                  disabled={uploadingLogo}
+                  onClick={() => fileInputRef.current?.click()}
+                  style={{
+                    display: 'inline-flex', alignItems: 'center', gap: 8, padding: '10px 18px',
+                    borderRadius: 12, border: '1px solid rgba(124,58,237,0.4)',
+                    background: 'linear-gradient(135deg, rgba(124,58,237,0.25), rgba(79,70,229,0.15))',
+                    color: '#c4b5fd', fontWeight: 700, fontSize: 13, cursor: uploadingLogo ? 'not-allowed' : 'pointer'
+                  }}
+                >
+                  <Upload size={15} />
+                  {uploadingLogo ? 'Subiendo a Cloudinary...' : (form.logo_url ? 'Cambiar foto desde tu dispositivo' : 'Subir foto desde tu dispositivo')}
+                </button>
+
+                {form.logo_url && (
+                  <button
+                    type="button"
+                    onClick={() => setForm(p => ({ ...p, logo_url: '' }))}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: 6, padding: '10px 14px',
+                      borderRadius: 12, border: '1px solid rgba(239,68,68,0.25)',
+                      background: 'rgba(239,68,68,0.08)', color: '#f87171', fontSize: 13, fontWeight: 600, cursor: 'pointer'
+                    }}
+                  >
+                    <Trash2 size={14} /> Quitar
+                  </button>
+                )}
               </div>
-              <p style={S.hint}>Sube tu imagen a <a href="https://imgur.com/upload" target="_blank" rel="noreferrer" style={{ color: '#a78bfa' }}>Imgur.com</a> y pega la URL aquí.</p>
+
+              {/* Mensaje de WhatsApp Open Graph */}
+              <div style={{ padding: '9px 12px', borderRadius: 10, background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.2)', fontSize: 12, color: '#6ee7b7', lineHeight: 1.4, display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 12 }}>
+                <CheckCircle2 size={15} style={{ flexShrink: 0, marginTop: 1, color: '#34d399' }} />
+                <span>
+                  <strong>Vista previa en WhatsApp:</strong> Esta foto o logo será la portada oficial del hipervínculo que verán tus clientes cuando compartas el link de tu rifa.
+                </span>
+              </div>
+
+              {/* URL manual secundaria */}
+              <details style={{ fontSize: 12, color: 'rgba(255,255,255,0.4)' }}>
+                <summary style={{ cursor: 'pointer', marginBottom: 8 }}>Ver o editar enlace directo (URL)</summary>
+                <div style={S.iconWrap}>
+                  <Link size={14} style={S.icon} />
+                  <input name="logo_url" type="url" value={form.logo_url} onChange={handle}
+                    placeholder="https://res.cloudinary.com/..."
+                    style={S.input} onFocus={focus} onBlur={blur} />
+                </div>
+              </details>
             </div>
           </div>
         </div>

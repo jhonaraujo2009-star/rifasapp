@@ -6,7 +6,7 @@ import { db } from '../../firebase';
 import { Link } from 'react-router-dom';
 import {
   DollarSign, Ticket, TrendingUp, Clock,
-  CheckCircle, AlertCircle, Calendar, Settings, ArrowRight, Printer
+  CheckCircle, AlertCircle, Calendar, Settings, ArrowRight, Printer, Share2
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import PrintAvailableNumbers from '../../components/PrintAvailableNumbers';
@@ -85,6 +85,13 @@ export default function AdminDashboard() {
     init();
   }, [currentUser]);
 
+  const compartirWhatsApp = () => {
+    if (!store) return;
+    const url = `${window.location.origin}/tienda/${store.id}`;
+    const texto = encodeURIComponent(`🎉 ¡Participa en la rifa "${store.nombre}"! 🎟️\nConsulta los números disponibles y aparta el tuyo aquí:\n${url}`);
+    window.open(`https://wa.me/?text=${texto}`, '_blank');
+  };
+
   const pct = (n) => ((n / 1000) * 100).toFixed(1);
   const precio = store?.precio_numero || 0;
 
@@ -132,6 +139,10 @@ export default function AdminDashboard() {
           <div style={{ fontSize: 13, color: 'rgba(255,255,255,0.35)', marginTop: 3 }}>Vista general de tu rifa</div>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button onClick={compartirWhatsApp}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', borderRadius: 12, background: 'rgba(16,185,129,0.15)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', fontSize: 13, fontWeight: 700, cursor: 'pointer', transition: 'all 0.15s' }}>
+            <Share2 size={14} /> Compartir por WhatsApp
+          </button>
           <button onClick={() => setShowPrint(true)}
             style={{ display: 'inline-flex', alignItems: 'center', gap: 6, padding: '9px 16px', borderRadius: 12, background: 'rgba(16,185,129,0.12)', border: '1px solid rgba(16,185,129,0.3)', color: '#34d399', fontSize: 13, fontWeight: 700, cursor: 'pointer', transition: 'all 0.15s' }}
             onMouseEnter={e => { e.currentTarget.style.background = 'rgba(16,185,129,0.2)'; e.currentTarget.style.borderColor = 'rgba(16,185,129,0.5)'; }}
