@@ -27,14 +27,15 @@ if (!API_KEY) {
 const FUNCTION_DECLARATIONS = [
   {
     name: 'verificarDisponibilidad',
-    description: 'Verifica si los números de rifa indicados están disponibles, vendidos o apartados.',
+    description:
+      'Verifica el estado exacto en Firestore de TODOS los números de rifa consultados (disponible, vendido o apartado) y el nombre del cliente si están ocupados. Devuelve listas separadas de disponibles y no_disponibles.',
     parameters: {
       type: 'OBJECT',
       properties: {
         numeros: {
           type: 'ARRAY',
           items: { type: 'STRING' },
-          description: 'Números a consultar, ej: ["031","048"]',
+          description: 'Lista completa de números a consultar, ej: ["004","888"]. Rango 001 al 1000.',
         },
       },
       required: ['numeros'],
@@ -42,23 +43,30 @@ const FUNCTION_DECLARATIONS = [
   },
   {
     name: 'actualizarEstadoNumeros',
-    description: 'Cambia el estado de uno o varios números de rifa a "vendido" o "disponible". Si el usuario menciona el nombre del comprador (ej: "a nombre de Daniel Lara"), incluirlo en nombre_comprador.',
+    description:
+      'Cambia el estado de uno o varios números de rifa a "vendido", "apartado" o "disponible". ' +
+      'PROTECCIÓN AUTOMÁTICA: con forzar=false (valor por defecto), NUNCA sobrescribe números que ya estén vendidos o apartados; solo actualiza los disponibles y devuelve en "omitidos" los que ya estaban ocupados. ' +
+      'Usa forzar=true ÚNICAMENTE si el administrador pidió o confirmó EXPLÍCITAMENTE sobrescribir/reemplazar un número que ya tenía dueño.',
     parameters: {
       type: 'OBJECT',
       properties: {
         numeros: {
           type: 'ARRAY',
           items: { type: 'STRING' },
-          description: 'Números a actualizar',
+          description: 'Números a actualizar (rango 001 al 1000)',
         },
         estado: {
           type: 'STRING',
-          enum: ['vendido', 'disponible'],
-          description: 'Nuevo estado',
+          enum: ['vendido', 'apartado', 'disponible'],
+          description: 'Nuevo estado deseado',
         },
         nombre_comprador: {
           type: 'STRING',
-          description: 'Nombre de la persona que compra los números. Solo cuando el estado es "vendido" y el usuario lo menciona.',
+          description: 'Nombre de la persona que compra o aparta los números. Solo cuando el estado es "vendido" o "apartado" y el usuario lo menciona.',
+        },
+        forzar: {
+          type: 'BOOLEAN',
+          description: 'SOLO poner true si el administrador pidió EXPLÍCITAMENTE sobrescribir, reemplazar o cambiar el dueño de un número que ya estaba vendido o apartado. Por defecto SIEMPRE false.',
         },
       },
       required: ['numeros', 'estado'],
@@ -66,7 +74,8 @@ const FUNCTION_DECLARATIONS = [
   },
   {
     name: 'generarTicket',
-    description: 'Genera un ticket visual de compra para un cliente.',
+    description:
+      'Genera un ticket visual de compra para un cliente. IMPORTANTE: Pasa ÚNICAMENTE los números que efectivamente fueron marcados en "actualizados" (NUNCA incluyas números omitidos o que pertenecen a otra persona).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -77,7 +86,7 @@ const FUNCTION_DECLARATIONS = [
         numeros: {
           type: 'ARRAY',
           items: { type: 'STRING' },
-          description: 'Números comprados',
+          description: 'Números comprados confirmados',
         },
       },
       required: ['nombre_comprador', 'numeros'],
@@ -93,7 +102,7 @@ async function callGemini(contents, systemText) {
     },
     contents,
     tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
-    generationConfig: { temperature: 0.2 },
+    generationConfig: { temperature: 0.1 },
   };
 
   let lastError = null;
@@ -175,16 +184,25 @@ export async function runAgent({
   const progress = onProgress || (() => {});
 
   const systemText =
-    `Eres el asistente de administración de la rifa "${rifaName}". ` +
-    'Ayudas al administrador a verificar números, marcarlos como vendidos/disponibles y generar tickets. ' +
-    'Siempre responde en español. Los números van del 000 al 999. ' +
-    'Si el usuario dice "el 5", interpreta "005". ' +
-    'Responde de forma breve y directa. ' +
-    'Si el usuario se refiere a algo mencionado antes en la conversación (como "esos números"), recuerda el contexto. ' +
-    'IMPORTANTE: Cuando el usuario diga "véndeme el X a nombre de [persona]" o "el X para [persona]", ' +
-    'SIEMPRE incluye el nombre de la persona en el campo nombre_comprador al llamar actualizarEstadoNumeros. ' +
-    'Si el usuario no menciona un nombre, no incluyas nombre_comprador. ' +
-    'Confirma siempre la acción realizada con un mensaje claro y amigable, incluyendo el nombre del comprador si fue proporcionado.';
+    `Eres el asistente de administración de la rifa "${rifaName}".\n` +
+    'Ayudas al administrador a verificar números, marcarlos como vendidos/apartados/disponibles y generar tickets.\n' +
+    'Siempre responde en español, de forma clara, precisa y directa.\n' +
+    'Los números de la rifa van del 001 al 1000. Si el usuario dice "el 5", interpreta "005"; si dice "el 4", interpreta "004".\n' +
+    'Si el usuario se refiere a algo mencionado antes en la conversación (como "esos números", "márcalos" o "sobrescríbelo"), recuerda el contexto.\n\n' +
+    'REGLAS ESTRICTAS DE DISPONIBILIDAD (OBLIGATORIAS):\n' +
+    '1. Cuando el usuario pregunte si uno o varios números están disponibles (ej: "¿están disponibles el 004 y el 888?"), SIEMPRE llama a verificarDisponibilidad con TODOS los números mencionados.\n' +
+    '2. NUNCA respondas simplemente "Sí" ni "Sí están disponibles" si alguno de los números consultados NO está disponible. Revisa siempre "todos_disponibles", "disponibles" y "no_disponibles" en la respuesta de la herramienta.\n' +
+    '3. SIEMPRE detalla explícitamente cuáles SÍ están disponibles y cuáles NO están disponibles, indicando su estado (vendido/apartado) y a nombre de quién están.\n' +
+    '   Ejemplo: si consultan 004 y 888, y solo el 004 está disponible mientras el 888 está vendido a Anita, responde: "Solo el 004 está disponible ✅. El 888 NO está disponible ❌ (ya está vendido a Anita)."\n\n' +
+    'REGLAS ESTRICTAS CONTRA SOBRESCRITURA (OBLIGATORIAS):\n' +
+    '4. NUNCA sobrescribas un número que ya está vendido o apartado a otra persona, A MENOS que el administrador lo pida o confirme EXPLÍCITAMENTE (ej: "sobrescríbelo", "cámbiaselo a María de todas formas", "sí, reemplázalo").\n' +
+    '5. Al llamar a actualizarEstadoNumeros para marcar como "vendido" o "apartado", usa SIEMPRE forzar=false por defecto. Usa forzar=true ÚNICAMENTE cuando el administrador haya solicitado explícitamente sobrescribir un número que ya estaba ocupado.\n' +
+    '6. Revisa SIEMPRE el resultado de actualizarEstadoNumeros:\n' +
+    '   - Confirma ÚNICAMENTE los números que estén en "actualizados".\n' +
+    '   - Si hay números en "omitidos", advierte claramente que NO fueron modificados porque ya estaban ocupados (indicando su estado y dueño actual) y pregunta si desea sobrescribirlos.\n' +
+    '   - Si "actualizados" está vacío, indica claramente que NO se modificó ningún número.\n' +
+    '7. Cuando el usuario diga "véndeme el X a nombre de [persona]" o "el X para [persona]", SIEMPRE incluye el nombre en nombre_comprador. Si no menciona un nombre, no incluyas nombre_comprador.\n' +
+    '8. Si el usuario también pidió generar un ticket, llama a generarTicket ÚNICAMENTE con los números que sí fueron guardados en "actualizados". Si no se actualizó ningún número, NO llames a generarTicket.';
 
   // Construir el mensaje actual del usuario
   progress('💬 Procesando mensaje...');

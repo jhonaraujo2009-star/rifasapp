@@ -28,7 +28,7 @@ function blobToBase64(blob) {
 }
 
 function parseNumeros(arr) {
-  return arr.map(n => parseInt(n, 10)).filter(n => !isNaN(n) && n >= 0 && n <= 999);
+  return arr.map(n => parseInt(n, 10)).filter(n => !isNaN(n) && n >= 0 && n <= 1000);
 }
 
 /* ── Diseño del ticket (idéntico a AdminTicket.jsx) ────────── */
@@ -323,36 +323,80 @@ export default function AdminAgente() {
     if (name === 'verificarDisponibilidad') {
       const numeros = args.numeros || [];
       const result = await verificarDisponibilidad(store.id, numeros);
-      // Pill de acción en el chat
-      setMessages(prev => {
-        const last = prev[prev.length - 1];
-        if (last?.role === 'agent-actions') {
-          return [...prev.slice(0, -1), { ...last, actions: [...(last.actions || []), { ok: true, label: `🔍 Verificados: ${numeros.join(', ')}` }] }];
-        }
-        return [...prev, { id: Date.now(), role: 'agent', text: '', actions: [{ ok: true, label: `🔍 Verificados: ${numeros.join(', ')}` }] }];
-      });
+      // Pills detalladas con la verdad exacta de Firestore
+      const pills = [];
+      if (result.disponibles?.length > 0) {
+        pills.push({ ok: true, label: `✅ Disponibles: ${result.disponibles.join(', ')}` });
+      }
+      if (result.no_disponibles?.length > 0) {
+        const occ = result.no_disponibles
+          .map(x => `${x.numero} (${x.estado}${x.cliente ? `: ${x.cliente}` : ''})`)
+          .join(', ');
+        pills.push({ ok: false, label: `❌ No disponibles: ${occ}` });
+      }
+      if (result.invalidos?.length > 0) {
+        pills.push({ ok: false, label: `⚠️ Inválidos: ${result.invalidos.map(x => x.numero).join(', ')}` });
+      }
+      if (pills.length === 0) {
+        pills.push({ ok: true, label: `🔍 Verificados: ${numeros.join(', ')}` });
+      }
+      setMessages(prev => [
+        ...prev,
+        { id: Date.now() + Math.random(), role: 'agent', text: '', actions: pills },
+      ]);
       return result;
     }
 
     if (name === 'actualizarEstadoNumeros') {
-      const { numeros = [], estado, nombre_comprador } = args;
-      const result = await actualizarEstadoNumeros(store.id, numeros, estado, nombre_comprador);
-      setMessages(prev => [
-        ...prev,
-        {
-          id: Date.now(), role: 'agent', text: '',
-          actions: [{
-            ok: true,
-            label: `${estado === 'vendido' ? '✅ Marcados vendidos' : '🔄 Marcados disponibles'}: ${numeros.join(', ')}${nombre_comprador ? ` → ${nombre_comprador}` : ''}`,
-          }],
-        },
-      ]);
+      const { numeros = [], estado, nombre_comprador, forzar = false } = args;
+      const result = await actualizarEstadoNumeros(
+        store.id,
+        numeros,
+        estado,
+        nombre_comprador,
+        Boolean(forzar)
+      );
+      const pills = [];
+      if (result.actualizados?.length > 0) {
+        const prefix =
+          estado === 'vendido' ? '✅ Marcados vendidos'
+            : estado === 'apartado' ? '📌 Marcados apartados'
+              : '🔄 Marcados disponibles';
+        pills.push({
+          ok: true,
+          label: `${prefix}: ${result.actualizados.join(', ')}${nombre_comprador && estado !== 'disponible' ? ` → ${nombre_comprador}` : ''}${result.sobrescritos?.length ? ' (sobrescrito)' : ''}`,
+        });
+      }
+      if (result.omitidos?.length > 0) {
+        const blocked = result.omitidos
+          .map(o => `${o.numero} (${o.estado_actual}${o.cliente_actual ? `: ${o.cliente_actual}` : ''})`)
+          .join(', ');
+        pills.push({
+          ok: false,
+          label: `🛡️ Protegidos (no sobrescritos): ${blocked}`,
+        });
+      }
+      if (result.invalidos?.length > 0) {
+        pills.push({
+          ok: false,
+          label: `⚠️ Inválidos: ${result.invalidos.map(x => x.numero).join(', ')}`,
+        });
+      }
+      if (pills.length > 0) {
+        setMessages(prev => [
+          ...prev,
+          { id: Date.now() + Math.random(), role: 'agent', text: '', actions: pills },
+        ]);
+      }
       return result;
     }
 
     if (name === 'generarTicket') {
       const { nombre_comprador, numeros = [] } = args;
       const parsedNumeros = parseNumeros(numeros);
+      if (parsedNumeros.length === 0) {
+        return { success: false, mensaje: 'No se proporcionaron números válidos para generar el ticket.' };
+      }
 
       // Preparar ticket oculto y capturar
       const imageData = await new Promise(resolve => {
@@ -364,7 +408,7 @@ export default function AdminAgente() {
         setMessages(prev => [
           ...prev,
           {
-            id: Date.now(), role: 'agent', text: '',
+            id: Date.now() + Math.random(), role: 'agent', text: '',
             ticketImage: imageData.imageUrl,
             ticketName: `ticket_${nombre_comprador.replace(/\s+/g, '_')}`,
           },
@@ -381,7 +425,7 @@ export default function AdminAgente() {
   const speakText = (text) => {
     if (!window.speechSynthesis) return;
     window.speechSynthesis.cancel();
-    const cleanText = text.replace(/[*_#⚠️✅🔍✏️🎫⏱️💬🎤🧠]/g, '').trim();
+    const cleanText = text.replace(/[*_#⚠️✅❌🔍✏️🎫⏱️💬🎤🧠🛡️📌🔄]/g, '').trim();
     if (!cleanText) return;
     const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.lang = 'es-ES';
