@@ -1,26 +1,24 @@
 // =============================================================
 //  geminiAgent.js — REST API directa (sin SDK)
-//  ✅ Optimizado para baja latencia:
-//    - Prioridad: gemini-2.5-flash-lite (~0.5s) → gemini-2.5-flash (sin thinking)
-//      → gemini-3.1-flash-lite → gemini-3.5-flash-lite
-//    - Cooldown inteligente (60s) para saltar modelos en 429/503 al instante
-//    - Timeout ágil: 12 segundos por modelo para cambiar rápido si se atasca
+//  ✅ Optimizado para alta cuota gratuita (500–1,500+ req/día) y baja latencia:
+//    - SOLO modelos Flash-Lite de alta cuota diaria (sin modelos de 20 req/día):
+//      gemini-3.1-flash-lite → gemini-3.5-flash-lite → gemini-2.5-flash-lite
+//    - Si un modelo se queda cargando (>8s) o da 429/503, entra en cooldown (60s)
+//      y salta automáticamente al siguiente modelo Flash-Lite
 //    - Callbacks de progreso en tiempo real
 // =============================================================
 
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
 
-// Modelos en orden de velocidad, cuota y compatibilidad con Function Calling
-// (Los 3.x Lite tienen mayor cuota, emiten thought_signature compatible con toda la cadena y no bloquean por 429)
+// SOLO modelos gratuitos de alta cuota diaria (500+ consultas/día cada uno; sin modelos de 20/día)
 const MODELS = [
-  { name: 'gemini-3.1-flash-lite', disableThinking: false }, // ⚡ Rápido, alta cuota y Function Calling fiable
-  { name: 'gemini-3.5-flash-lite', disableThinking: false }, // ⚡ Fallback rápido misma familia
-  { name: 'gemini-2.5-flash',      disableThinking: true  }, // 🔄 Fallback sin thinking overhead
-  { name: 'gemini-3.5-flash',      disableThinking: false }, // 🔄 Fallback adicional
+  { name: 'gemini-3.1-flash-lite', disableThinking: false }, // ⚡ ~500 req/día gratis, Function Calling fiable
+  { name: 'gemini-3.5-flash-lite', disableThinking: false }, // ⚡ ~500 req/día gratis, misma familia 3.x
+  { name: 'gemini-2.5-flash-lite', disableThinking: false }, // ⚡ ~500–1000 req/día gratis, ultrarrápido (~0.4s)
 ];
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const TIMEOUT  = 12000; // 12 segundos máximo por llamada antes de saltar al siguiente modelo
-const COOLDOWN_MS = 60000; // 60s de pausa para modelos que den 429/503
+const TIMEOUT  = 8000;  // 8s máximo por modelo: si queda cargando, salta de inmediato al siguiente
+const COOLDOWN_MS = 60000; // 60s de pausa para modelos que se atasquen (timeout) o den 429/503
 
 // Registro en memoria de modelos temporalmente en cooldown
 const modelCooldowns = new Map();
@@ -177,7 +175,8 @@ async function callGemini(contents, systemText) {
       throw new Error(JSON.stringify(err));
     } catch (err) {
       if (err.name === 'AbortError') {
-        console.warn(`⏱️ ${model} tardó más de ${TIMEOUT / 1000}s, saltando al siguiente modelo...`);
+        modelCooldowns.set(model, Date.now() + COOLDOWN_MS);
+        console.warn(`⏱️ ${model} tardó más de ${TIMEOUT / 1000}s (cooldown 60s), saltando al siguiente modelo...`);
         lastError = new Error(`${model}: timeout`);
         continue;
       }
