@@ -1,23 +1,29 @@
 // =============================================================
 //  geminiAgent.js — REST API directa (sin SDK)
-//  ✅ Optimizado:
-//    - Fallback automático: gemini-3.5-flash-lite → 2.0-flash → 1.5-flash
-//    - Si un modelo da 503/429, salta al siguiente SIN demora
-//    - Timeout: 30 segundos por modelo
+//  ✅ Optimizado para baja latencia:
+//    - Prioridad: gemini-2.5-flash-lite (~0.5s) → gemini-2.5-flash (sin thinking)
+//      → gemini-3.1-flash-lite → gemini-3.5-flash-lite
+//    - Cooldown inteligente (60s) para saltar modelos en 429/503 al instante
+//    - Timeout ágil: 12 segundos por modelo para cambiar rápido si se atasca
 //    - Callbacks de progreso en tiempo real
 // =============================================================
 
 const API_KEY = import.meta.env.VITE_GEMINI_API_KEY;
 
-// Modelos en orden de prioridad (probados y verificados)
+// Modelos en orden de velocidad, cuota y compatibilidad con Function Calling
+// (Los 3.x Lite tienen mayor cuota, emiten thought_signature compatible con toda la cadena y no bloquean por 429)
 const MODELS = [
-  'gemini-2.5-flash',        // ✅ Verificado funcionando
-  'gemini-3.5-flash',        // ✅ Verificado funcionando
-  'gemini-3.5-flash-lite',   // ⚡ Fallback (a veces 503 por demanda)
-  'gemini-3.6-flash',        // ⚡ Fallback (a veces 503 por demanda)
+  { name: 'gemini-3.1-flash-lite', disableThinking: false }, // ⚡ Rápido, alta cuota y Function Calling fiable
+  { name: 'gemini-3.5-flash-lite', disableThinking: false }, // ⚡ Fallback rápido misma familia
+  { name: 'gemini-2.5-flash',      disableThinking: true  }, // 🔄 Fallback sin thinking overhead
+  { name: 'gemini-3.5-flash',      disableThinking: false }, // 🔄 Fallback adicional
 ];
 const API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
-const TIMEOUT  = 30000; // 30 segundos máximo por llamada
+const TIMEOUT  = 12000; // 12 segundos máximo por llamada antes de saltar al siguiente modelo
+const COOLDOWN_MS = 60000; // 60s de pausa para modelos que den 429/503
+
+// Registro en memoria de modelos temporalmente en cooldown
+const modelCooldowns = new Map();
 
 if (!API_KEY) {
   console.error('⚠️ VITE_GEMINI_API_KEY no definida. Reinicia npm run dev.');
@@ -94,22 +100,39 @@ const FUNCTION_DECLARATIONS = [
   },
 ];
 
-/* ── Llamada a la API REST con timeout y fallback automático ── */
+/* ── Llamada a la API REST con timeout, cooldown y fallback automático ── */
 async function callGemini(contents, systemText) {
-  const body = {
-    systemInstruction: {
-      parts: [{ text: systemText }],
-    },
-    contents,
-    tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
-    generationConfig: { temperature: 0.1 },
-  };
-
   let lastError = null;
+  const now = Date.now();
 
-  for (const model of MODELS) {
+  // Ordenar: primero los modelos activos (fuera de cooldown), luego los que están en cooldown como último recurso
+  const orderedModels = [
+    ...MODELS.filter(m => (modelCooldowns.get(m.name) || 0) <= now),
+    ...MODELS.filter(m => (modelCooldowns.get(m.name) || 0) > now),
+  ];
+
+  for (const { name: model, disableThinking } of orderedModels) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT);
+
+    const generationConfig = {
+      temperature: 0.1,
+      ...(disableThinking ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+    };
+
+    const isGemini3 = model.startsWith('gemini-3');
+    const normalizedContents = isGemini3
+      ? contents.map(c => (c.role === 'function' ? { ...c, role: 'user' } : c))
+      : contents;
+
+    const body = {
+      systemInstruction: {
+        parts: [{ text: systemText }],
+      },
+      contents: normalizedContents,
+      tools: [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+      generationConfig,
+    };
 
     try {
       const url = `${API_BASE}/${model}:generateContent?key=${API_KEY}`;
@@ -121,17 +144,32 @@ async function callGemini(contents, systemText) {
       });
 
       if (resp.ok) {
+        const json = await resp.json();
+        const parts = json?.candidates?.[0]?.content?.parts;
+        if (!parts || parts.length === 0) {
+          console.warn(`⚠️ ${model} devolvió respuesta vacía, saltando al siguiente modelo...`);
+          lastError = new Error(`${model}: respuesta vacía`);
+          continue;
+        }
+        modelCooldowns.delete(model);
         console.log(`✅ Respuesta exitosa con modelo: ${model}`);
-        return resp.json();
+        return json;
       }
 
       const err = await resp.json();
       const code = err?.error?.code || resp.status;
 
-      // 503 (sobrecarga) o 429 (límite de cuota): intentar siguiente modelo
+      // 503 (sobrecarga), 429 (límite de cuota) o 400 por incompatibilidad entre familias: saltar al siguiente
       if (code === 503 || code === 429) {
-        console.warn(`⚠️ ${model} no disponible (${code}), intentando siguiente modelo...`);
+        modelCooldowns.set(model, Date.now() + COOLDOWN_MS);
+        console.warn(`⚠️ ${model} no disponible (${code}), cooldown 60s y saltando al siguiente...`);
         lastError = new Error(`${model}: ${err?.error?.message || `Error ${code}`}`);
+        continue;
+      }
+
+      if (code === 400 && String(err?.error?.message || '').includes('thought_signature')) {
+        console.warn(`⚠️ ${model} requiere thought_signature, saltando al siguiente modelo...`);
+        lastError = new Error(`${model}: ${err?.error?.message}`);
         continue;
       }
 
@@ -139,7 +177,7 @@ async function callGemini(contents, systemText) {
       throw new Error(JSON.stringify(err));
     } catch (err) {
       if (err.name === 'AbortError') {
-        console.warn(`⏱️ ${model} tardó demasiado, intentando siguiente modelo...`);
+        console.warn(`⏱️ ${model} tardó más de ${TIMEOUT / 1000}s, saltando al siguiente modelo...`);
         lastError = new Error(`${model}: timeout`);
         continue;
       }
@@ -244,7 +282,7 @@ export async function runAgent({
     // Ejecutar cada función y construir las respuestas
     const fnResponseParts = [];
     for (const part of fnCalls) {
-      const { name, args } = part.functionCall;
+      const { name, args, id } = part.functionCall;
       const friendlyNames = {
         verificarDisponibilidad: '🔍 Consultando números...',
         actualizarEstadoNumeros: '✏️ Actualizando estado...',
@@ -260,12 +298,16 @@ export async function runAgent({
         result = { error: err.message };
       }
       fnResponseParts.push({
-        functionResponse: { name, response: { result } },
+        functionResponse: {
+          name,
+          ...(id ? { id } : {}),
+          response: { result },
+        },
       });
     }
 
     // Añadir resultados al historial y continuar
-    contents.push({ role: 'user', parts: fnResponseParts });
+    contents.push({ role: 'function', parts: fnResponseParts });
     progress('🧠 Generando respuesta...');
   }
 
