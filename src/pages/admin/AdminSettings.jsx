@@ -9,10 +9,17 @@ import {
   Store, Phone, DollarSign, Calendar, Palette, Image,
   Save, ExternalLink, ToggleLeft, ToggleRight, Link,
   Trash2, RefreshCw, AlertTriangle, Timer, Lock, Tag, Hash,
-  Upload, XCircle, Share2, CheckCircle2
+  Upload, XCircle, Share2, CheckCircle2, Landmark, CreditCard, TrendingUp
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { uploadToCloudinary } from '../../lib/cloudinary';
+import {
+  DEFAULT_PAGO_MOVIL,
+  DEFAULT_EXTRA_BS_POR_DOLAR,
+  fetchBinanceUsdcVes,
+  calcularTotalBs,
+  formatBs,
+} from '../../lib/binanceRate';
 
 const S = {
   card: { borderRadius: 18, border: '1px solid rgba(255,255,255,0.08)', background: 'rgba(255,255,255,0.03)', padding: '22px 24px', marginBottom: 16 },
@@ -33,7 +40,13 @@ export default function AdminSettings() {
     color_principal: '#7c3aed', activa: true, logo_url: '', mostrar_stats: false,
     mostrar_countdown: false,
     bloquear_seleccion: false, fecha_habilitacion: '',
-    precio_descuento: '', cantidad_descuento: ''
+    precio_descuento: '', cantidad_descuento: '',
+    pago_movil_banco: DEFAULT_PAGO_MOVIL.banco,
+    pago_movil_telefono: DEFAULT_PAGO_MOVIL.telefono,
+    pago_movil_cedula: DEFAULT_PAGO_MOVIL.cedula,
+    tasa_modo: 'manual',
+    tasa_bs: '',
+    tasa_binance_extra_bs: DEFAULT_EXTRA_BS_POR_DOLAR,
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -41,6 +54,8 @@ export default function AdminSettings() {
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [resetNombre, setResetNombre] = useState('');
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [binanceRate, setBinanceRate] = useState(null);
+  const [loadingBinance, setLoadingBinance] = useState(false);
   const fileInputRef = useRef(null);
 
   const fetchStore = async () => {
@@ -68,12 +83,38 @@ export default function AdminSettings() {
           : '',
         precio_descuento: s.precio_descuento || '',
         cantidad_descuento: s.cantidad_descuento || '',
+        pago_movil_banco: s.pago_movil_banco || DEFAULT_PAGO_MOVIL.banco,
+        pago_movil_telefono: s.pago_movil_telefono || DEFAULT_PAGO_MOVIL.telefono,
+        pago_movil_cedula: s.pago_movil_cedula || DEFAULT_PAGO_MOVIL.cedula,
+        tasa_modo: s.tasa_modo || 'manual',
+        tasa_bs: s.tasa_bs ?? '',
+        tasa_binance_extra_bs: s.tasa_binance_extra_bs ?? DEFAULT_EXTRA_BS_POR_DOLAR,
       });
     }
     setLoading(false);
   };
 
   useEffect(() => { fetchStore(); }, [currentUser]);
+
+  const consultarBinance = async (force = false) => {
+    setLoadingBinance(true);
+    try {
+      const res = await fetchBinanceUsdcVes(force);
+      setBinanceRate(res.rate);
+      if (force) toast.success(`Tasa Binance USDC: Bs. ${formatBs(res.rate)}`);
+    } catch (err) {
+      console.error(err);
+      if (force) toast.error(err.message || 'No se pudo consultar Binance');
+    } finally {
+      setLoadingBinance(false);
+    }
+  };
+
+  useEffect(() => {
+    if (form.tasa_modo === 'binance' && !binanceRate) {
+      consultarBinance(false);
+    }
+  }, [form.tasa_modo]);
 
   const handle = (e) => {
     const { name, value, type, checked } = e.target;
@@ -147,6 +188,12 @@ export default function AdminSettings() {
         fecha_habilitacion: form.fecha_habilitacion ? new Date(form.fecha_habilitacion) : null,
         ownerId: currentUser.uid,
         logo_url: form.logo_url || '',
+        pago_movil_banco: (form.pago_movil_banco || '').trim() || DEFAULT_PAGO_MOVIL.banco,
+        pago_movil_telefono: (form.pago_movil_telefono || '').trim() || DEFAULT_PAGO_MOVIL.telefono,
+        pago_movil_cedula: (form.pago_movil_cedula || '').trim() || DEFAULT_PAGO_MOVIL.cedula,
+        tasa_modo: form.tasa_modo || 'manual',
+        tasa_bs: Number(form.tasa_bs) || 0,
+        tasa_binance_extra_bs: form.tasa_binance_extra_bs === '' ? DEFAULT_EXTRA_BS_POR_DOLAR : (Number(form.tasa_binance_extra_bs) || 0),
         updatedAt: serverTimestamp(),
       };
       if (store) {
@@ -458,6 +505,150 @@ export default function AdminSettings() {
               <p style={S.hint}>Los clientes verán un conteo regresivo hasta esta fecha. Cuando se cumpla, podrán seleccionar números automáticamente.</p>
             </div>
           )}
+        </div>
+
+        {/* ── Pago Móvil y Tasa en Bolívares (Bs) ── */}
+        <div style={S.card}>
+          <div style={S.sectionTitle}><Landmark size={16} color="#34d399" /> Pago Móvil y Tasa en Bolívares (Bs)</div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 12, marginBottom: 16 }}>
+            <div>
+              <label style={S.label}>Banco</label>
+              <div style={S.iconWrap}>
+                <Landmark size={14} style={S.icon} />
+                <input name="pago_movil_banco" type="text" value={form.pago_movil_banco} onChange={handle}
+                  placeholder="Banco de Venezuela" style={S.input} onFocus={focus} onBlur={blur} />
+              </div>
+            </div>
+            <div>
+              <label style={S.label}>Teléfono Pago Móvil</label>
+              <div style={S.iconWrap}>
+                <Phone size={14} style={S.icon} />
+                <input name="pago_movil_telefono" type="tel" value={form.pago_movil_telefono} onChange={handle}
+                  placeholder="04120496690" style={S.input} onFocus={focus} onBlur={blur} />
+              </div>
+            </div>
+            <div>
+              <label style={S.label}>Cédula / RIF</label>
+              <div style={S.iconWrap}>
+                <CreditCard size={14} style={S.icon} />
+                <input name="pago_movil_cedula" type="text" value={form.pago_movil_cedula} onChange={handle}
+                  placeholder="23493744" style={S.input} onFocus={focus} onBlur={blur} />
+              </div>
+            </div>
+          </div>
+
+          {/* Selector de modo de tasa: Manual vs Binance USDC */}
+          <label style={S.label}>¿Cómo calcular el precio en Bolívares (Bs)?</label>
+          <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setForm(p => ({ ...p, tasa_modo: 'manual' }))}
+              style={{
+                flex: 1, minWidth: 160, padding: '12px 14px', borderRadius: 12, cursor: 'pointer', textAlign: 'left',
+                border: form.tasa_modo === 'manual' ? '1.5px solid #a78bfa' : '1px solid rgba(255,255,255,0.1)',
+                background: form.tasa_modo === 'manual' ? 'rgba(124,58,237,0.18)' : 'rgba(255,255,255,0.04)',
+                color: 'white',
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 13, marginBottom: 2 }}>✏️ Tasa manual</div>
+              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.45)' }}>Tú escribes cuántos Bs vale 1$</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setForm(p => ({ ...p, tasa_modo: 'binance' }))}
+              style={{
+                flex: 1, minWidth: 160, padding: '12px 14px', borderRadius: 12, cursor: 'pointer', textAlign: 'left',
+                border: form.tasa_modo === 'binance' ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.1)',
+                background: form.tasa_modo === 'binance' ? 'rgba(251,191,36,0.12)' : 'rgba(255,255,255,0.04)',
+                color: 'white',
+              }}
+            >
+              <div style={{ fontWeight: 800, fontSize: 13, color: form.tasa_modo === 'binance' ? '#fde68a' : 'white', marginBottom: 2 }}>
+                ⚡ Automático Binance (USDC)
+              </div>
+              <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.45)' }}>Comerciantes normales + Bs extra por $1</div>
+            </button>
+          </div>
+
+          {/* Inputs según modo */}
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <label style={S.label}>
+                {form.tasa_modo === 'binance' ? 'Tasa manual de respaldo (Bs por 1$)' : 'Valor de 1$ en Bolívares (Bs)'}
+              </label>
+              <div style={S.iconWrap}>
+                <TrendingUp size={14} style={S.icon} />
+                <input name="tasa_bs" type="number" min="0" step="0.01" value={form.tasa_bs} onChange={handle}
+                  placeholder="Ej: 1000" style={S.input} onFocus={focus} onBlur={blur} />
+              </div>
+              <p style={S.hint}>
+                {form.tasa_modo === 'binance'
+                  ? 'Se usa solo si Binance no responde temporalmente.'
+                  : 'Ejemplo: si 1$ vale 1000 Bs, escribe 1000.'}
+              </p>
+            </div>
+
+            {form.tasa_modo === 'binance' && (
+              <div style={{ flex: 1, minWidth: 180 }}>
+                <label style={S.label}>Extra por cada $1 (+Bs / $)</label>
+                <div style={S.iconWrap}>
+                  <DollarSign size={14} style={S.icon} />
+                  <input name="tasa_binance_extra_bs" type="number" min="0" step="0.01" value={form.tasa_binance_extra_bs} onChange={handle}
+                    placeholder="15" style={S.input} onFocus={focus} onBlur={blur} />
+                </div>
+                <p style={S.hint}>Se suma por cada dólar al precio USDC de Binance (por defecto +15 Bs por $1).</p>
+              </div>
+            )}
+          </div>
+
+          {/* Botón consultar tasa Binance en vivo */}
+          {form.tasa_modo === 'binance' && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, padding: '12px 14px', borderRadius: 12, background: 'rgba(251,191,36,0.08)', border: '1px solid rgba(251,191,36,0.22)', marginBottom: 12 }}>
+              <div style={{ fontSize: 13, color: '#fde68a' }}>
+                <strong>Binance P2P USDC/VES (normales):</strong>{' '}
+                {loadingBinance ? 'Consultando...' : binanceRate ? `Bs. ${formatBs(binanceRate)}` : 'Sin consultar aún'}
+              </div>
+              <button
+                type="button"
+                disabled={loadingBinance}
+                onClick={() => consultarBinance(true)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 10,
+                  border: '1px solid rgba(251,191,36,0.35)', background: 'rgba(251,191,36,0.15)',
+                  color: '#fde68a', fontSize: 12, fontWeight: 700, cursor: loadingBinance ? 'not-allowed' : 'pointer'
+                }}
+              >
+                <RefreshCw size={13} /> Actualizar tasa
+              </button>
+            </div>
+          )}
+
+          {/* Vista previa matemática en vivo */}
+          {(() => {
+            const precioEj = Number(form.precio_numero) || 0;
+            if (!precioEj) return null;
+            const calc = calcularTotalBs({
+              totalUsd: precioEj,
+              tasaModo: form.tasa_modo,
+              tasaManual: form.tasa_bs,
+              tasaBinance: binanceRate,
+              extraBsPorDolar: form.tasa_binance_extra_bs,
+            });
+            if (!calc.totalBs) return null;
+            return (
+              <div style={{ padding: '11px 14px', borderRadius: 10, background: 'rgba(16,185,129,0.09)', border: '1px solid rgba(16,185,129,0.22)', fontSize: 12, color: '#6ee7b7', lineHeight: 1.6 }}>
+                🧮 <strong>Ejemplo en vivo:</strong> 1 ticket (<strong>${precioEj.toLocaleString()}</strong>) ={' '}
+                <strong style={{ color: '#fff' }}>Bs. {formatBs(calc.totalBs)}</strong>{' '}
+                <span style={{ color: 'rgba(255,255,255,0.55)' }}>
+                  ({calc.origen === 'binance'
+                    ? `tasa efectiva Bs. ${formatBs(calc.tasaUsada)}/$ = Binance ${formatBs(calc.tasaBase)} + ${calc.extraPorDolar} Bs`
+                    : `tasa manual Bs. ${formatBs(calc.tasaUsada)}/$`})
+                </span>
+              </div>
+            );
+          })()}
         </div>
 
         <button type="submit" disabled={saving}
